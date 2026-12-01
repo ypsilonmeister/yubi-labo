@@ -10,7 +10,7 @@
 // 守ること（v2.2 から変えない）: 点は減らない（0 はあっても引かない）／速さで変えない／連続正解の倍率やコンボを付けない。
 
 import { Mastery, stepKey, stepOfTrial, stepsOf, type ModeShape, type Step } from './engine/progression';
-import { trialPoints, trialPointsV1, craftPoints, type ScoreBaseline } from './score';
+import { trialPoints, trialPointsV1, craftPoints, trialsInOrder, type ScoreBaseline } from './score';
 import { jstDateKey } from './time';
 import type { AppData, ModeId, Session, Trial } from './types';
 
@@ -37,13 +37,6 @@ export interface ScoredTrial {
 
 const ms = (iso: string | undefined) => (iso ? new Date(iso).getTime() : 0);
 const startOf = (t: Trial, s: Session) => t.startedAt ?? s.startedAt;
-
-/** 記録を古い順に並べる（セッションの開始順 → セッションの中の順） */
-export function trialsInOrder(sessions: Session[]): { trial: Trial; session: Session }[] {
-  return [...sessions]
-    .sort((a, b) => ms(a.startedAt) - ms(b.startedAt))
-    .flatMap((s) => [...s.trials].sort((a, b) => a.orderInSession - b.orderInSession).map((trial) => ({ trial, session: s })));
-}
 
 /**
  * すべての試行の点を、それまでの記録を見て決める。

@@ -1,10 +1,11 @@
 // v2.15 くり返しで点を集めにくくする（同じ日の同じ問題は「れんしゅう」、もう できた ところは 10分の1）
 import { describe, expect, it } from 'vitest';
 import { roundsTenths, scoreAll, splitTenths, totalTenths, type ModeLookup, type ScoreRules } from '../core/scoring';
-import { countsInRound, POINTS, rankOf, totalPoints } from '../core/score';
+import { countsInRound, POINTS, rankOf, totalPoints, allTrials } from '../core/score';
 import { currentStep, stepMastered, type ModeShape, type Step } from '../core/engine/progression';
 import { buildQuestion } from '../core/engine/questions';
 import { DEFAULT_LEARNING, DEFAULT_SETTINGS } from '../core/settings';
+import { emptyAppData, previewImport } from '../core/storage/dataio';
 import { GameRegistry } from '../core/registry';
 import { registerModes } from '../modes/index';
 import type { LearningStage, ModeId, Session, TaskCategory, Trial, TrialResult } from '../core/types';
@@ -98,6 +99,25 @@ describe('v2.15 ルール2: もう できた ところは 10分の1', () => {
     // ためしてから当たった 3点 は 0.3点（小さな点 3こ）
     const back2 = trial({ mode: k, task: 'shape_right', ops: [1, 0, 3, 1, 3], at: D1, result: TRIED });
     expect(scoreAll([session([r1, r2, t1, back2], D1)], modes)[3].tenths).toBe(3);
+  });
+
+  it('復元した試行の配列順が異なっても、おまかせ進行と採点でスキップの順序が一致する', () => {
+    const plugin = GameRegistry.get('mode_k_shapemake');
+    const skipped: TrialResult = { ...FIRST, outcome: 'skipped', assistanceLevel: 'not_completed', correctWithoutHint: false };
+    const [first, skip, third, fourth, fifth] = Array.from({ length: 5 }, (_, i) =>
+      trial({ mode: plugin.id, task: 'shape_right', ops: [1, 0, i, 1, i], at: D1, result: i === 1 ? skipped : FIRST }));
+    const empty = emptyAppData();
+    const backup = { ...empty, sessions: [session([first, third, skip], D1)] };
+    const imported = previewImport(JSON.stringify(backup), empty);
+    expect(imported.errors).toEqual([]);
+    const sessions = imported.data!.sessions;
+    expect(sessions[0].trials.map((t) => t.trialId)).toEqual([first.trialId, third.trialId, skip.trialId]);
+    expect(currentStep(plugin, allTrials(sessions))).toEqual({ task: 'shape_right', stage: 'construct' });
+
+    const continued = [{ ...sessions[0], trials: [...sessions[0].trials, fourth] }];
+    expect(currentStep(plugin, allTrials(continued))).toEqual({ task: 'shape_triangle', stage: 'construct' });
+    const scored = scoreAll([{ ...continued[0], trials: [...continued[0].trials, fifth] }], modes);
+    expect(scored.map(({ tenths }) => tenths)).toEqual([100, 0, 100, 100, 10]);
   });
 
   it('全部の段を済ませたあとの最後の段（くり返し出る段）は満点のまま', () => {
