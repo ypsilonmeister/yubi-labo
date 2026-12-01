@@ -85,7 +85,7 @@ export function trialPointsV1(t: Pick<Trial, 'question' | 'result' | 'events'>):
 }
 
 export function allTrials(sessions: Session[]): Trial[] {
-  return sessions.flatMap((s) => s.trials);
+  return trialsInOrder(sessions).map(({ trial }) => trial);
 }
 
 /**
@@ -103,7 +103,14 @@ const startOf = (t: Trial, s: Session) => t.startedAt ?? s.startedAt;
 
 /** v2.2〜v2.4 の付け方での合計点（基準点を作るときに使う） */
 export function legacyTotalPoints(data: Pick<AppData, 'sessions' | 'craftBook'>): number {
-  return allTrials(data.sessions).reduce((sum, t) => sum + trialPointsV1(t), 0) + (data.craftBook?.length ?? 0) * POINTS_V1.newCraft;
+  return data.sessions.flatMap((s) => s.trials).reduce((sum, t) => sum + trialPointsV1(t), 0) + (data.craftBook?.length ?? 0) * POINTS_V1.newCraft;
+}
+
+/** 記録を古い順に並べる（セッションの開始順 → セッションの中の順） */
+export function trialsInOrder(sessions: Session[]): { trial: Trial; session: Session }[] {
+  return [...sessions]
+    .sort((a, b) => ms(a.startedAt) - ms(b.startedAt))
+    .flatMap((s) => [...s.trials].sort((a, b) => a.orderInSession - b.orderInSession).map((trial) => ({ trial, session: s })));
 }
 
 /** 図鑑の発見の点（since 以後に増えた分） */

@@ -1,10 +1,11 @@
 // v2.15 くり返しで点を集めにくくする（同じ日の同じ問題は「れんしゅう」、もう できた ところは 10分の1）
 import { describe, expect, it } from 'vitest';
 import { roundsTenths, scoreAll, splitTenths, totalTenths, type ModeLookup, type ScoreRules } from '../core/scoring';
-import { countsInRound, POINTS, rankOf, totalPoints } from '../core/score';
-import { stepMastered } from '../core/engine/progression';
+import { countsInRound, POINTS, rankOf, totalPoints, allTrials } from '../core/score';
+import { currentStep, stepMastered, type ModeShape, type Step } from '../core/engine/progression';
 import { buildQuestion } from '../core/engine/questions';
 import { DEFAULT_LEARNING, DEFAULT_SETTINGS } from '../core/settings';
+import { emptyAppData, previewImport } from '../core/storage/dataio';
 import { GameRegistry } from '../core/registry';
 import { registerModes } from '../modes/index';
 import type { LearningStage, ModeId, Session, TaskCategory, Trial, TrialResult } from '../core/types';
@@ -100,6 +101,25 @@ describe('v2.15 ルール2: もう できた ところは 10分の1', () => {
     expect(scoreAll([session([r1, r2, t1, back2], D1)], modes)[3].tenths).toBe(3);
   });
 
+  it('復元した試行の配列順が異なっても、おまかせ進行と採点でスキップの順序が一致する', () => {
+    const plugin = GameRegistry.get('mode_k_shapemake');
+    const skipped: TrialResult = { ...FIRST, outcome: 'skipped', assistanceLevel: 'not_completed', correctWithoutHint: false };
+    const [first, skip, third, fourth, fifth] = Array.from({ length: 5 }, (_, i) =>
+      trial({ mode: plugin.id, task: 'shape_right', ops: [1, 0, i, 1, i], at: D1, result: i === 1 ? skipped : FIRST }));
+    const empty = emptyAppData();
+    const backup = { ...empty, sessions: [session([first, third, skip], D1)] };
+    const imported = previewImport(JSON.stringify(backup), empty);
+    expect(imported.errors).toEqual([]);
+    const sessions = imported.data!.sessions;
+    expect(sessions[0].trials.map((t) => t.trialId)).toEqual([first.trialId, third.trialId, skip.trialId]);
+    expect(currentStep(plugin, allTrials(sessions))).toEqual({ task: 'shape_right', stage: 'construct' });
+
+    const continued = [{ ...sessions[0], trials: [...sessions[0].trials, fourth] }];
+    expect(currentStep(plugin, allTrials(continued))).toEqual({ task: 'shape_triangle', stage: 'construct' });
+    const scored = scoreAll([{ ...continued[0], trials: [...continued[0].trials, fifth] }], modes);
+    expect(scored.map(({ tenths }) => tenths)).toEqual([100, 0, 100, 100, 10]);
+  });
+
   it('全部の段を済ませたあとの最後の段（くり返し出る段）は満点のまま', () => {
     const i: ModeId = 'mode_i_halving';
     const q1 = trial({ mode: i, task: 'halving', ops: [1024], at: D1 });
@@ -129,12 +149,74 @@ describe('v2.15 ルール2: もう できた ところは 10分の1', () => {
       trials.push(trial({ mode: k, task, ops: [tasks.indexOf(task) + 1, 0, n % 5, 1, n % 5], at: `2026-11-${String(1 + (n % 9)).padStart(2, '0')}T10:00:00+09:00`, result: rnd() < 0.6 ? FIRST : TRIED }));
     }
     const s = scoreAll([session(trials, D1)], modes);
+    const shape = modes(k)!;
+    const expected: boolean[] = [];
     for (let n = 0; n < trials.length; n++) {
       const prior = trials.slice(0, n);
       const step = { task: trials[n].question.taskType, stage: 'construct' as const };
       const done = stepMastered(step, prior);
-      if (!done) expect(s[n].easier).toBe(false);
+      const current = currentStep(shape, prior);
+      expected.push(!s[n].practice && done && current.task !== step.task);
     }
+    expect(expected).toContain(true);
+    expect(expected).toContain(false);
+    expect(s.map((x) => x.easier)).toEqual(expected);
+  });
+
+  const modeId: ModeId = 'mode_c_tenframe';
+  const construct: Step = { task: 'carry_over', stage: 'construct' };
+  const observe: Step = { task: 'carry_over', stage: 'observe' };
+  const mode: ModeShape = {
+    id: modeId,
+    supportedTasks: ['carry_over', 'borrow'],
+    stagesFor: (task) => task === 'carry_over' ? ['observe', 'construct'] : ['construct'],
+  };
+  const make = (stage: LearningStage, index: number, result = FIRST, task: TaskCategory = 'carry_over') => {
+    const t = trial({ mode: modeId, task, ops: task === 'borrow' ? [13, 5] : [8, 5], at: D1, stage, result });
+    return { ...t, startedAt: new Date(Date.UTC(2026, 10, 1 + index)).toISOString() };
+  };
+  const check = (trials: Trial[], step: Step, done: boolean[], easier: boolean[]) => {
+    expect(trials.map((_, index) => stepMastered(step, trials.slice(0, index)))).toEqual(done);
+    expect(scoreAll([session(trials, D1)], () => mode).map((x) => x.easier)).toEqual(easier);
+  };
+
+  it('観察の途中離脱では済まず、完走した次の観察から 10分の1', () => {
+    const observed: TrialResult = { ...FIRST, outcome: 'explored', assistanceLevel: 'not_completed', correctWithoutHint: false };
+    const finished = (index: number): Trial => ({
+      ...make('observe', index, observed),
+      events: [{ type: 'input_disabled', timestampMs: 1, payload: { reason: 'finished' } }],
+    });
+    check([make('observe', 0, observed), finished(1), finished(2)], observe,
+      [false, false, true], [false, false, true]);
+  });
+
+  it.each([
+    { outcome: 'abandoned' as const, done: [false, false, false, true, true] },
+    { outcome: 'skipped' as const, done: [false, false, false, false, true] },
+  ])('$outcome を挟んだとき、習得の次の試行から 10分の1', ({ outcome, done }) => {
+    // 観察は未習得のため、先に本課題を済ませると次回から割引になる。
+    const interruption: TrialResult = { ...FIRST, outcome, assistanceLevel: 'not_completed', correctWithoutHint: false };
+    check([make('construct', 0), make('construct', 1, interruption), make('construct', 2),
+      make('construct', 3), make('construct', 4)], construct, done, done);
+  });
+
+  it('revisit は本課題の習得に数え、transfer は習得と割引の対象外', () => {
+    const trials = [
+      make('transfer', 0), make('construct', 1), make('revisit', 2),
+      make('transfer', 3), make('revisit', 4), make('construct', 5),
+    ];
+    check(trials, construct, [false, false, false, true, true, true],
+      [false, false, false, false, false, true]);
+  });
+
+  it('全段済みなら最後の段は満点で、前の段には割引が適用される', () => {
+    const last: Step = { task: 'borrow', stage: 'construct' };
+    const first = { ...mode, stagesFor: (): LearningStage[] => ['construct'] };
+    const prior = [make('construct', 0), make('construct', 1), make('construct', 2, FIRST, 'borrow'), make('construct', 3, FIRST, 'borrow')];
+    expect(stepMastered(last, prior)).toBe(true);
+    expect(currentStep(first, prior)).toEqual(last);
+    const scored = scoreAll([session([...prior, make('construct', 4, FIRST, 'borrow'), make('construct', 5)], D1)], () => first);
+    expect(scored.slice(-2).map((x) => x.easier)).toEqual([false, true]);
   });
 });
 
