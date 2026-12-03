@@ -97,13 +97,14 @@ it.each<{ name: string; question: Question; taps: string[]; next: string; crafts
         />,
       );
     });
-    expect(host.querySelector('.after')).toBeNull();
-    expect(onCraft).not.toHaveBeenCalled();
     const done = vi.fn(engine.onTrialDone!);
     engine.onTrialDone = done;
 
     await act(async () => vi.advanceTimersByTimeAsync(250));
     for (const selector of taps) {
+      expect(host.querySelector('.after')).toBeNull();
+      expect(done).not.toHaveBeenCalled();
+      expect(onCraft).not.toHaveBeenCalled();
       const target = host.querySelector(selector);
       expect(target, selector).not.toBeNull();
       await act(async () => {
